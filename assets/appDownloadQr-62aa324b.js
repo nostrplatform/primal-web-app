@@ -1,0 +1,2 @@
+var r=Object.defineProperty;var o=(a,n)=>r(a,"name",{value:n,configurable:!0});import{o as t,aV as e,d7 as i,d6 as p,d8 as s}from"./index-8cedaefe.js";const c=o(()=>(t(()=>{if(e()){window.location.replace(i);return}if(p()){window.location.replace(s);return}window.location.replace("https://primal.net/home")}),[]),"AppDownloadQr");export{c as default};
+//# sourceMappingURL=appDownloadQr-62aa324b.js.map

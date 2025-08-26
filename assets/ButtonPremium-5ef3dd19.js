@@ -1,0 +1,2 @@
+var o=Object.defineProperty;var t=(e,n)=>o(e,"name",{value:n,configurable:!0});import{h as i,c as u,dG as r,dH as d}from"./index-8cedaefe.js";const s=t(e=>u(d.Root,{get id(){return e.id},get class(){return`${r.premium} ${e.pro?r.proVersion:""}`},get onClick(){return e.onClick},get disabled(){return e.disabled},get type(){return e.type},get children(){return e.children}}),"ButtonPremium"),m=i(s);export{m as B};
+//# sourceMappingURL=ButtonPremium-5ef3dd19.js.map

@@ -1,0 +1,2 @@
+var s=Object.defineProperty;var o=(r,e)=>s(r,"name",{value:e,configurable:!0});import{h as n,l,s as v,m as u,t as c}from"./index-8cedaefe.js";const i="_loader_dvaxu_1",m={loader:i,"loader-1":"_loader-1_dvaxu_1"};var _=c("<div><span>");const f=o(r=>(()=>{var e=_();return l(a=>{var t=r.id,d=m.loader;return t!==a.e&&v(e,"id",a.e=t),d!==a.t&&u(e,a.t=d),a},{e:void 0,t:void 0}),e})(),"Loader"),h=n(f);export{h as L};
+//# sourceMappingURL=Loader-48f924ea.js.map

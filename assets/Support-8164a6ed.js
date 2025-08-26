@@ -1,0 +1,2 @@
+var r=Object.defineProperty;var t=(e,a)=>r(e,"name",{value:a,configurable:!0});import{l as p,m as s,t as m}from"./index-8cedaefe.js";import{s as o}from"./Terms.module-34e7516c.js";var l=m("<div><h1>Primal Support</h1><p>Last updated on: September 14, 2023</p><p>For assistance when using Primal products, please feel free to contact us via email: <a href=mailto:support@primal.net>support@primal.net</a>. ");const c=t(()=>(()=>{var e=l();return p(()=>s(e,o.terms)),e})(),"Support");export{c as default};
+//# sourceMappingURL=Support-8164a6ed.js.map

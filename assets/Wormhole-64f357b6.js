@@ -1,0 +1,2 @@
+var u=Object.defineProperty;var n=(e,t)=>u(e,"name",{value:t,configurable:!0});import{L as a,o as s,c as r,et as c,S as m}from"./index-8cedaefe.js";const g=n(e=>{const[t,o]=a(!1);return s(()=>{setTimeout(()=>{o(!0)})}),r(m,{get when(){return t()},get children(){return r(c,{get mount(){return document.getElementById(e.to)},get children(){return e.children}})}})},"Wormhole");export{g as W};
+//# sourceMappingURL=Wormhole-64f357b6.js.map

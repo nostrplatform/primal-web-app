@@ -1,0 +1,2 @@
+var h=Object.defineProperty;var e=(t,r)=>h(t,"name",{value:r,configurable:!0});import{h as i,c as o,dG as n,e8 as s}from"./index-8cedaefe.js";const l=e(t=>o(s,{get id(){return t.id},get class(){return`${n.ghost} ${t.highlight?n.highlight:""} ${t.class||""}`},get onClick(){return t.onClick},get disabled(){return t.disabled},get children(){return t.children}}),"ButtonGhost"),g=i(l);export{g as B};
+//# sourceMappingURL=ButtonGhost-677fb103.js.map
