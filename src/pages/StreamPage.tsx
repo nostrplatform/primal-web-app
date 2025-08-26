@@ -16,13 +16,13 @@ import styles from './StreamPage.module.scss';
 import { toast as t } from '../translations';
 import { useIntl } from '@cookbook/solid-intl';
 import StickySidebar from '../components/StickySidebar/StickySidebar';
-import { appStoreLink, playstoreLink, apkLink, Kind } from '../constants';
+import { appStoreLink, playstoreLink, apkLink, Kind, urlRegex, hashtagRegex, hashtagCharsRegex } from '../constants';
 import ExternalLink from '../components/ExternalLink/ExternalLink';
 import PageCaption from '../components/PageCaption/PageCaption';
 import PageTitle from '../components/PageTitle/PageTitle';
 import { useSettingsContext } from '../contexts/SettingsContext';
 import { isAndroid } from '@kobalte/utils';
-import { isIOS, isPhone, uuidv4 } from '../utils';
+import { findFirstDifference, isIOS, isPhone, uuidv4 } from '../utils';
 import { useNavigate, useParams } from '@solidjs/router';
 import { getStreamingEvent, startLiveChat, stopLiveChat, StreamingData } from '../lib/streaming';
 
@@ -32,7 +32,7 @@ import { nip19 } from '../lib/nTools';
 import { ProfilePointer } from 'nostr-tools/lib/types/nip19';
 import { useAccountContext } from '../contexts/AccountContext';
 import Avatar from '../components/Avatar/Avatar';
-import { userName } from '../stores/profile';
+import { emptyUser, userName } from '../stores/profile';
 import { humanizeNumber } from '../lib/stats';
 import FollowButton from '../components/FollowButton/FollowButton';
 import { createStore } from 'solid-js/store';
@@ -44,7 +44,7 @@ import { updateFeedPage, pageResolve, fetchPeople } from '../megaFeeds';
 import { NostrEvent, NostrEOSE, NostrEvents, NostrEventContent, NostrLiveEvent, NostrLiveChat, PrimalUser, NostrUserZaps, PrimalZap, ZapOption } from '../types/primal';
 import VerificationCheck from '../components/VerificationCheck/VerificationCheck';
 import { CustomZapInfo, useAppContext } from '../contexts/AppContext';
-import { sendEvent, triggerImportEvents } from '../lib/notes';
+import { isHashtag, isUrl, sendEvent, triggerImportEvents } from '../lib/notes';
 import ButtonSecondary from '../components/Buttons/ButtonSecondary';
 import { canUserReceiveZaps, convertToZap, zapStream } from '../lib/zap';
 import { readSecFromStorage } from '../lib/localStore';
@@ -55,6 +55,14 @@ import DirectMessageParsedContent from '../components/DirectMessages/DirectMessa
 import ChatMessage from '../components/LiveVideo/ChatMessage';
 import DirectMessagesComposer from '../components/DirectMessages/DirectMessagesComposer';
 import ChatMessageComposer from '../components/LiveVideo/ChatMessageComposer';
+import ChatMessageDetails, { ChatMessageConfig } from '../components/LiveVideo/ChatMessageDetails';
+import { Popover } from '@kobalte/core/popover';
+import RadioBox, { RadioBoxOption } from '../components/Checkbox/RadioBox';
+import RadioBoxWithDesc from '../components/Checkbox/RadioBoxWithDesc';
+import { TransitionGroup } from 'solid-transition-group';
+import CheckBox2 from '../components/Checkbox/CheckBox2';
+import ConfirmModal from '../components/ConfirmModal/ConfirmModal';
+import TopZapModal from '../components/TopZapsModal/TopZapModal';
 
 const StreamPage: Component = () => {
   const profile = useProfileContext();
@@ -69,6 +77,9 @@ const StreamPage: Component = () => {
   const streamId = () => params.streamId;
 
   const [getHex, setHex] = createSignal<string>();
+
+  const [openChatModeMenu, setOpenChatModeMenu] = createSignal(false);
+  const [chatMode, setChatMode] = createSignal<string>('moderated');
 
   let subId = '';
 
@@ -126,9 +137,38 @@ const StreamPage: Component = () => {
     return;
   }
 
+  const host = () => {
+    const hostPubkey = streamData.hosts?.[0];
+    if (hostPubkey && people.length > 0) {
+      const host = people.find(p => p.pubkey == hostPubkey) || emptyUser(hostPubkey);
+      if (host) return host;
+    }
+
+    const eventPubkey = streamData.pubkey;
+    if (eventPubkey && people.length > 0) {
+      const host = people.find(p => p.pubkey == streamData.pubkey) || emptyUser(eventPubkey);
+      if (host) return host;
+    }
+
+    return undefined;
+  }
+
   createEffect(() => {
     resolveHex(params.vanityName)
   })
+
+  createEffect(on(chatMode, (mode, prev) => {
+    if (mode === prev) return;
+
+    refreshFeed();
+  }))
+
+  const refreshFeed = () => {
+    const id = streamData.id;
+    const pubkey = streamData.pubkey;
+
+    id && pubkey && startListeningForChat(id, pubkey, true);
+  }
 
   let streamingContent: HTMLDivElement | undefined;
 
@@ -140,13 +180,22 @@ const StreamPage: Component = () => {
     setStreamData(() => data || {});
   }
 
-  const startListeningForChat = (id: string | undefined, pubkey: string | undefined) => {
+  const startListeningForChat = (
+    id: string | undefined,
+    pubkey: string | undefined,
+    clearOld?: boolean,
+  ) => {
     stopLiveChat(subId);
 
     setTimeout(() => {
-      subId = `get_live_feed_${id}_${APP_ID}`;
+      const time = (new Date()).getTime();
+      subId = `get_live_feed_${id}_${time}_${APP_ID}`;
 
-      startLiveChat(id, pubkey, account?.publicKey, subId);
+      if (clearOld) {
+        setEvents(() => []);
+      }
+
+      startLiveChat(id, pubkey, account?.publicKey, subId, chatMode());
 
       refreshSocketListeners(
         socket(),
@@ -184,9 +233,11 @@ const StreamPage: Component = () => {
     }
   };
 
-  const [newEvents, setNewEvents] = createStore<NostrEventContent[]>([]);
   const [events, setEvents] = createStore<NostrEventContent[]>([]);
   const [people, setPeople] = createStore<PrimalUser[]>([]);
+  const [fetchingPeople, setFetchingPeople] = createSignal(false);
+
+  let mutedEvents: NostrEventContent[]= [];
 
   const fetchMissingUsers = async (pubkeys: string[]) => {
     const subId = `fetch_missing_people_${APP_ID}`;
@@ -195,39 +246,60 @@ const StreamPage: Component = () => {
       return acc.includes(pk) ? acc : [...acc, pk]
     }, [])
 
+    setFetchingPeople(true);
     const { users } = await fetchPeople(pks, subId);
+
     setPeople((peps) => [ ...peps, ...users]);
+
+    setFetchingPeople(false);
   }
 
   let fetchedPubkeys: string[] = [];
 
   let userFetcher = setInterval(() => {
+    if (fetchingPeople()) return;
+
+    let parts = [ ...(streamData.participants || []) ];
+
     let pks = events.reduce<string[]>((acc, e) => {
       let newPks: string[] = [];
 
       if (e.kind === Kind.Zap) {
-        const zapEvent = JSON.parse((e.tags?.find((t: string[]) => t[0] === 'description') || [])[1] || '{}');
+        let zapEvent = { tags: [] };
+
+        try {
+          zapEvent = JSON.parse((e.tags?.find((t: string[]) => t[0] === 'description') || [])[1] || '{}');
+        }
+        catch (err) {
+          zapEvent = { tags: [] };
+        }
 
         const tagPks = zapEvent.tags.reduce(
-          (acc: string[], t: string[]) => {
-            if (t[0] === 'p' && !acc.includes(t[1])) {
-              return [...acc, t[1]];
+          (acc1: string[], t: string[]) => {
+            if (t[0] === 'p' && !acc1.includes(t[1])) {
+              return [...acc1, t[1]];
             }
-            return acc;
+            return acc1;
           },
           []
         );
 
 
-        newPks = [...newPks, (zapEvent.pubkey || '') as string, ...tagPks];
+        newPks = [...newPks, ...tagPks];
+
+        // @ts-ignore
+        if (zapEvent.pubkey) {
+          // @ts-ignore
+          newPks.push(zapEvent.pubkey);
+        }
       }
 
       const tagPks = (e.tags || []).reduce(
-        (acc: string[], t: string[]) => {
-          if (t[0] === 'p' && !acc.includes(t[1])) {
-            return [...acc, t[1]];
+        (acc1: string[], t: string[]) => {
+          if (t[0] === 'p' && !acc1.includes(t[1])) {
+            return [...acc1, t[1]];
           }
-          return acc;
+          return acc1;
         },
         []
       );
@@ -241,11 +313,16 @@ const StreamPage: Component = () => {
         const refs = matches ? matches.map(match => match.replace(/^nostr:/, '')) : [];
 
         return refs.reduce<string[]>((acc, r) => {
-          const decoded = nip19.decode(r);
+          try {
+            const decoded = nip19.decode(r);
 
-          if (decoded.type === 'npub') return [...acc, decoded.data];
-          if (decoded.type === 'nprofile') return [...acc, decoded.data.pubkey];
-          return acc;
+            if (decoded.type === 'npub') return [...acc, decoded.data];
+            if (decoded.type === 'nprofile') return [...acc, decoded.data.pubkey];
+            return acc;
+          }
+          catch (e) {
+            return acc;
+          }
         }, []);
       }
 
@@ -256,7 +333,7 @@ const StreamPage: Component = () => {
       return [...acc, ...newPks];
     }, []);
 
-    pks = pks.filter(pk => !fetchedPubkeys.includes(pk) && pk .length > 0);
+    pks = [...pks, ...parts].filter(pk => !fetchedPubkeys.includes(pk) && pk .length > 0);
 
     if (pks.length > 0) {
       fetchMissingUsers(pks);
@@ -264,7 +341,30 @@ const StreamPage: Component = () => {
     }
   }, 1_000);
 
+  const [topZapList, setTopZapList] = createStore({
+    totalZaps: 0,
+    totalSats: 0,
+    lastCounted: 0,
+  })
+
   const handleLiveEventMessage = (content: NostrEventContent) => {
+    // @ts-ignore
+    if (content.kind === Kind.LiveChatReload) {
+      refreshFeed();
+      return;
+    }
+
+    if (content.kind === Kind.LiveEventStats) {
+      const stats = JSON.parse(content.content || '{}');
+
+      setTopZapList(() => ({
+        totalZaps: stats.total_zaps || 0,
+        totalSats: stats.total_satszapped || 0,
+        lastCounted: content.created_at || 0,
+      }));
+      return;
+    }
+
     if (content.kind === Kind.LiveEvent) {
       const identifier = (content.tags?.find(t => t[0] === 'd') || ['d', ''])[1];
 
@@ -281,6 +381,8 @@ const StreamPage: Component = () => {
         client: (content.tags?.find((t: string[]) => t[0] === 'client') || [])[1],
         currentParticipants: parseInt((content.tags?.find((t: string[]) => t[0] === 'current_participants') || ['', '0'])[1] || '0'),
         pubkey: content.pubkey,
+        hosts: (content.tags || []).filter(t => t[0] === 'p' && t[3].toLowerCase() === 'host').map(t => t[1]),
+        participants: (content.tags || []).filter(t => t[0] === 'p').map(t => t[1]),
       });
 
       return;
@@ -288,11 +390,13 @@ const StreamPage: Component = () => {
 
     if (events.find(e => e.id === content.id)) return;
 
-    let evs = [ ...events, { ...content}].sort((a, b) => {
-      return (b.created_at || 0) - (a.created_at || 0);
-    })
+    setEvents((old) => {
+      let evs = [...old, { ...content }].sort((a, b) => {
+        return (b.created_at || 0) - (a.created_at || 0);
+      });
 
-    setEvents(() => [...evs]);
+      return [...evs]
+    });
   }
 
   createEffect(on(getHex, (pubkey) => {
@@ -332,9 +436,41 @@ const StreamPage: Component = () => {
     );
   }
 
+  const onCloseChatMessageDetails = (e: MouseEvent) => {
+    const target = e.target as HTMLElement | null;
+    const details = document.querySelector(`[data-chat-message="${selectedChatMesage()?.message.id}"]`);
+
+    if (
+      selectedChatMesage() !== undefined &&
+        !details?.contains(target)
+    ) {
+      setSelectedChatMessage(() => undefined);
+
+      document.removeEventListener('click', onCloseChatMessageDetails);
+    }
+
+  }
+
   const renderChatMessage = (event: NostrLiveChat) => {
     return (
-      <div class={styles.liveMessage}>
+      <div
+        class={styles.liveMessage}
+        onClick={(e: MouseEvent) => {
+          const target = e.target as HTMLElement | null;
+
+          setSelectedChatMessage(() => undefined);
+
+          setSelectedChatMessage(() => ({
+            author: author(event.pubkey),
+            message: event,
+            target,
+            people,
+          }));
+
+          document.removeEventListener('click', onCloseChatMessageDetails);
+          document.addEventListener('click', onCloseChatMessageDetails);
+        }}
+      >
         <Show when={author(event.pubkey)}>
           <div class={styles.leftSide}>
             <Avatar user={author(event.pubkey)} size="xss" />
@@ -356,34 +492,39 @@ const StreamPage: Component = () => {
 
   const renderChatZap = (event: NostrUserZaps) => {
 
-    const zap = convertToZap(event);
+    try {
+      const zap = convertToZap(event);
 
-    return (
-      <div class={`${styles.liveMessage} ${styles.zapMessage}`}>
-        <div class={styles.leftSide}>
-          <Avatar user={author(zap.sender as string)} size="xss" />
-        </div>
-        <div class={styles.rightSide}>
-          <span class={styles.zapInfo}>
-            <span class={styles.authorName}>
-              <span>
-                {userName(author(zap.sender as string), zap.sender as string)}
+      return (
+        <div class={`${styles.liveMessage} ${styles.zapMessage}`}>
+          <div class={styles.leftSide}>
+            <Avatar user={author(zap.sender as string)} size="xss" />
+          </div>
+          <div class={styles.rightSide}>
+            <span class={styles.zapInfo}>
+              <span class={styles.authorName}>
+                <span>
+                  {userName(author(zap.sender as string), zap.sender as string)}
+                </span>
+                <span class={styles.zapped}>
+                  zapped
+                </span>
               </span>
-              <span class={styles.zapped}>
-                zapped
-              </span>
+              <div class={styles.zapStats}>
+                <div class={styles.zapIcon}></div>
+                {humanizeNumber(zap?.amount || 0, false)}
+              </div>
             </span>
-            <div class={styles.zapStats}>
-              <div class={styles.zapIcon}></div>
-              {humanizeNumber(zap?.amount || 0, false)}
-            </div>
-          </span>
-          <span class={styles.messageContent}>
-            {zap?.message}
-          </span>
+            <span class={styles.messageContent}>
+              {zap?.message}
+            </span>
+          </div>
         </div>
-      </div>
-    );
+      );
+    }
+    catch (e) {
+      return <></>;
+    }
   }
   const renderEvent = (event: NostrEventContent) => {
     switch (event.kind) {
@@ -394,27 +535,68 @@ const StreamPage: Component = () => {
     }
   }
 
-  const topZaps = () => {
+  const [topZapLimit, setTopZapLimit] = createSignal(5);
+
+  const [topZaps, setTopZaps] = createStore<PrimalZap[]>([]);
+
+  createEffect(() => {
+    if (topZapLimit() === 0) {
+      setTopZaps(() => [])
+      return;
+    }
+
     const zaps = events.reduce<PrimalZap[]>((acc, e) => {
       if (e.kind !== Kind.Zap) return acc;
+      try {
+        const z = convertToZap(e);
 
-      const z = convertToZap(e);
-
-      return [...acc, { ...z }];
+        return [...acc, { ...z }];
+      } catch (e) {
+        return acc;
+      }
     }, []);
 
-    return zaps.sort((a, b) => b.amount - a.amount);
-  }
+    const tz = zaps.sort((a, b) => b.amount - a.amount);
+
+    if (tz.length === 0) {
+      setTopZaps(() => []);
+      return;
+    }
+
+    const firstNewIndex = findFirstDifference(topZaps.slice(0, 5).map(t => t.id), tz.slice(0, 5).map(t => t.id));
+
+    if (firstNewIndex > -1) {
+      setTopZaps(firstNewIndex, () => ({ ...tz[firstNewIndex] }));
+    }
+
+  })
+
+  // const topZaps = () => {
+  //   if (topZapLimit() === 0) return [];
+
+  //   const zaps = events.reduce<PrimalZap[]>((acc, e) => {
+  //     if (e.kind !== Kind.Zap) return acc;
+  //     try {
+  //       const z = convertToZap(e);
+
+  //       return [...acc, { ...z }];
+  //     } catch (e) {
+  //       return acc;
+  //     }
+  //   }, []);
+
+  //   return zaps.sort((a, b) => b.amount - a.amount);
+  // }
 
   const renderFirstZap = () => {
-    const zap = topZaps()[0];
+    const zap = topZaps[0];
 
     return (
       <Show
         when={zap}
-        fallback={<TopZapSkeleton />}
+        fallback={<></>}
       >
-        <div class={styles.topZap}>
+        <div class={styles.topZap} onClick={() => setOpenZaps(true)}>
           <Avatar user={author(zap?.sender as string)} size="s38" />
           <div class={styles.amount}>
             <div class={styles.zapIcon}></div>
@@ -429,22 +611,25 @@ const StreamPage: Component = () => {
   }
 
   const renderRestZaps = () => {
-    const zaps = topZaps().slice(1, 5);
+    if (topZapLimit() === 0) return <></>;
+    const zaps = topZaps.slice(1, topZapLimit());
 
     return <div class={styles.restZaps}>
+
+    <TransitionGroup
+      name="top-zaps"
+      enterClass={styles.topZapEnterTransition}
+      exitClass={styles.topZapExitTransition}
+    >
       <For each={zaps}>
         {zap => (
-          <Show
-            when={zap}
-            fallback={<TopZapSkeleton />}
-          >
-            <div class={styles.topZap}>
-              <Avatar user={author(zap?.sender as string)} size="s30" />
-              <div class={styles.zapAmount}>{humanizeNumber(zap?.amount, false)}</div>
-            </div>
-          </Show>
+          <div class={styles.topZap} onClick={() => setOpenZaps(true)}>
+            <Avatar user={author(zap?.sender as string)} size="s30" />
+            <div class={styles.zapAmount}>{humanizeNumber(zap?.amount, false)}</div>
+          </div>
         )}
       </For>
+    </TransitionGroup>
     </div>
   }
 
@@ -642,51 +827,101 @@ const StreamPage: Component = () => {
   const [showLiveChat, setShowLiveChat] = createSignal(true);
 
   const totalZaps = () => {
+    const lastCounted = topZapList.lastCounted;
+
     return events.reduce<number>((acc, e) => {
       if (e.kind !== Kind.Zap) return acc;
 
-      return acc + 1;
-    }, 0);
+      return (e.created_at || 0) > lastCounted ? acc + 1 : acc;
+    }, topZapList.totalZaps);
   }
 
   const totalSats = () => {
+    const lastCounted = topZapList.lastCounted;
+
     return events.reduce<number>((acc, e) => {
-      if (e.kind !== Kind.Zap) return acc;
+      if (
+        e.kind !== Kind.Zap ||
+        (e.created_at || 0) <= lastCounted
+      ) return acc;
 
-      const z = convertToZap(e);
+      try {
+        const z = convertToZap(e);
 
-      return acc + z.amount;
-    }, 0);
+        return acc + z.amount;
+      } catch (e) {
+        return acc;
+      }
+    }, topZapList.totalSats);
+  }
+
+  const [selectedChatMesage, setSelectedChatMessage] = createSignal<ChatMessageConfig>()
+
+  const [openZaps, setOpenZaps] = createSignal();
+
+  const parseSummary = (text: string) => {
+    const tokens = (text || '').split(' ');
+
+    return (
+      <For each={tokens}>
+        {token => {
+          if (isUrl(token)) {
+            return <a href={token} target='_blank'>{token} </a>;
+          }
+
+          if (isHashtag(token)) {
+            let [_, term] = token.split('#');
+            let end = '';
+
+            let match = hashtagCharsRegex.exec(term);
+
+            if (match) {
+              const i = match.index;
+              end = term.slice(i);
+              term = term.slice(0, i);
+            }
+
+            const embeded = <a href={`/search/%23${term}`}>#{term}</a>;
+
+            return <span class="whole"> {embeded}{end}</span>;
+          }
+
+          return <span>{token} </span>
+        }}
+      </For>
+    );
   }
 
   return (
     <div class={styles.streamingPage}>
       <div class={`${styles.streamingMain} ${!showLiveChat() ? styles.fullWidth : ''}`}>
         <div class={styles.streamingHeader}>
-          <div class={styles.streamerInfo}>
-            <a href={app?.actions.profileLink(profile?.profileKey)}>
-              <Avatar user={profile?.userProfile} size="s50" />
-            </a>
-            <div class={styles.userInfo}>
-              <div class={styles.userName}>
-                {userName(profile?.userProfile)}
-              </div>
-              <div class={styles.userStats}>
-                {humanizeNumber(profile?.userStats.followers_count || 0)} followers
+          <Show when={host()}>
+            <div class={styles.streamerInfo}>
+              <a href={app?.actions.profileLink(host()?.pubkey)}>
+                <Avatar user={host()} size="s50" />
+              </a>
+              <div class={styles.userInfo}>
+                <div class={styles.userName}>
+                  {userName(host())}
+                </div>
+                <div class={styles.userStats}>
+                  {humanizeNumber(host()?.userStats?.followers_count || 0)} followers
+                </div>
               </div>
             </div>
-          </div>
 
-          <div class={styles.headerActions}>
-            <FollowButton person={profile?.userProfile} thick={true} />
+            <div class={styles.headerActions}>
+              <FollowButton person={host()} thick={true} />
 
-            <Show when={!showLiveChat()}>
-              <button class={styles.chatButton} onClick={() => setShowLiveChat(true)}>
-                <div class={styles.chatIcon}></div>
-              </button>
-            </Show>
+              <Show when={!showLiveChat()}>
+                <button class={styles.chatButton} onClick={() => setShowLiveChat(true)}>
+                  <div class={styles.chatIcon}></div>
+                </button>
+              </Show>
 
-          </div>
+            </div>
+          </Show>
         </div>
 
         <div ref={streamingContent} class={styles.streamContent}>
@@ -715,21 +950,23 @@ const StreamPage: Component = () => {
             </div>
           </div>
 
-          <div class={styles.topZaps}>
-            <div class={styles.zapList}>
+          <div class={`${styles.topZaps} ${topZaps.length === 0 ? styles.centered : ''}`}>
+            <div class={`${styles.zapList} ${topZaps.length === 0 ? styles.emptyZaps : ''}`}>
               <div class={styles.firstZap}>
                 {renderFirstZap()}
               </div>
-              <div class={styles.other}>
-                {renderRestZaps()}
-              </div>
+              <Show when={topZaps.length > 0}>
+                <div class={styles.other}>
+                  {renderRestZaps()}
+                </div>
+              </Show>
             </div>
-            <div class={styles.zapStats}>
-              <div class={styles.statsLine}>
-                <div class={styles.totalZaps}>Total {totalZaps() || 0} zaps:</div>
+            <div class={`${styles.zapStats} ${topZaps.length === 0 ? styles.centeredZaps : ''}`}>
+            <div class={`${styles.statsLine} ${topZaps.length === 0 ? styles.noStatsLine : ''}`}>
+                <div class={styles.totalZaps}>Total {totalZaps()} zaps:</div>
                 <div class={styles.totalSats}>
                   <div class={styles.zapIcon}></div>
-                  {humanizeNumber(totalSats() || 0, false)}
+                  {humanizeNumber(totalSats(), false)}
                 </div>
               </div>
               <button
@@ -738,13 +975,24 @@ const StreamPage: Component = () => {
                 onMouseUp={commitZap}
               >
                 <div class={styles.zapIcon}></div>
-                Zap Now
+                {topZaps.length > 0 ? 'Zap Now' : 'Be the first to zap this stream!'}
               </button>
             </div>
           </div>
 
           <div class={styles.summary}>
-            {streamData.summary}
+            {parseSummary(streamData.summary || '')}
+          </div>
+
+          <div class={styles.testButtons}>
+            <button onClick={() => {
+              setTopZapLimit(() => 0);
+            }}>Hide All</button>
+            <Show when={topZapLimit() < 5}>
+              <button onClick={() =>{
+                setTopZapLimit((l) => l + 1)
+              }}>Add One</button>
+            </Show>
           </div>
         </div>
       </div>
@@ -764,9 +1012,57 @@ const StreamPage: Component = () => {
             </div>
           </div>
           <div class={styles.chatActions}>
-            <button>
-              <div class={styles.settingsIcon}></div>
-            </button>
+            <Popover
+              open={openChatModeMenu()}
+              onOpenChange={setOpenChatModeMenu}
+              gutter={2}
+              placement='bottom-end'
+            >
+             	<Popover.Trigger class={openChatModeMenu() ? styles.active : ''}>
+                <div class={styles.settingsIcon}></div>
+              </Popover.Trigger>
+         			<Popover.Portal>
+            		<Popover.Content>
+                  <div class={styles.chatModeMenu}>
+                    <div class={styles.title}>
+                      Stream Notifications
+                    </div>
+                    <div class={styles.checkOptions}>
+                      <CheckBox2
+                        onChange={(checked: boolean) => {
+                          const pk = host()?.pubkey;
+                          if (!pk) return;
+
+                          if (!checked) {
+                            account?.actions.addToStreamMuteList(pk);
+                            return;
+                          }
+
+                          account?.actions.removeFromStreamMuteList(pk);
+                        }}
+                        checked={!account?.streamMuted.includes(host()?.pubkey || '')}
+                        label="Notify me about live streams from this account"
+                      />
+                    </div>
+                    <div class={styles.title}>
+                      Chat Filter
+                    /</div>
+                    <div class={styles.options}>
+                      <RadioBoxWithDesc
+                        options={[
+                          { value: 'moderated', label: 'High Signal Messages', description: 'Exclude accounts muted by the stream host, and potential spam'},
+                          { value: 'all', label: 'All Messages', description: 'Show every message, including from accounts muted by the host'},
+                        ]}
+                        value={chatMode()}
+                        onChange={(option: RadioBoxOption) => {
+                          setChatMode(() => option.value)
+                        }}
+                      />
+                    </div>
+                  </div>
+                </Popover.Content>
+         			</Popover.Portal>
+            </Popover>
             <button onClick={() => setShowLiveChat(false)}>
               <div class={styles.closeIcon}></div>
             </button>
@@ -777,19 +1073,101 @@ const StreamPage: Component = () => {
           <For each={events}>
             {event => renderEvent(event)}
           </For>
+
+          <Show when={selectedChatMesage()}>
+            <ChatMessageDetails
+              config={selectedChatMesage()}
+              onClose={() => setSelectedChatMessage(undefined)}
+              onMute={(pubkey: string, unmute?: boolean) => {
+
+                if (unmute) {
+                  const unmuteEvents = mutedEvents.filter(e => {
+                    let pk = e.pubkey;
+
+                    if (e.kind === Kind.Zap) {
+                      try {
+                        const zap = convertToZap(e);
+                        if (zap.sender) {
+                          pk = typeof zap.sender === 'string' ? zap.sender : zap.sender.pubkey;
+                        }
+                      }
+                      catch (err) {}
+                    }
+
+                    return pk === pubkey && !events.find(ev => ev.id === e.id);
+                  });
+
+                  mutedEvents = mutedEvents.filter(e => {
+                    let pk = e.pubkey;
+
+                    if (e.kind === Kind.Zap) {
+                      try {
+                        const zap = convertToZap(e);
+                        if (zap.sender) {
+                          pk = typeof zap.sender === 'string' ? zap.sender : zap.sender.pubkey;
+                        }
+
+                      }
+                      catch(err) {}
+                    }
+
+                    return pk !== pubkey;
+                  });
+
+                  setEvents((old) => {
+                    let evs = [...old, ...unmuteEvents].sort((a, b) => {
+                      return (b.created_at || 0) - (a.created_at || 0);
+                    });
+
+                    return [...evs]
+                  });
+                  return;
+                }
+
+                const eventsToMute = events.filter(e => {
+                  let pk = e.pubkey;
+
+                  if (e.kind === Kind.Zap) {
+                    try {
+                      const zap = convertToZap(e);
+                      if (zap.sender) {
+                        pk = typeof zap.sender === 'string' ? zap.sender : zap.sender.pubkey;
+                      }
+
+                    }
+                    catch (err) {}
+                  }
+
+                  return pk === pubkey;
+                });
+
+                let mutedEventIds = mutedEvents.map(e => e.id);
+
+                for (let i = 0; i < eventsToMute.length;i++) {
+                  const e = eventsToMute[i];
+
+                  if (!mutedEventIds.includes(e.id)) {
+                    mutedEvents.push(e);
+                    mutedEventIds.push(e.id);
+                  }
+                }
+
+                setEvents(es => es.filter(e => !mutedEventIds.includes(e.id)));
+              }}
+            />
+          </Show>
         </div>
         <div class={styles.chatInput}>
           <ChatMessageComposer
             sendMessage={sendMessage}
           />
-          {/*<input
-            onChange={(e) => sendMessage(e)}
-            placeholder='Send a comment...'
-          />*/}
         </div>
       </div>
 
-
+      <TopZapModal
+        open={openZaps()}
+        setOpen={setOpenZaps}
+      />
     </div>
   );
 }

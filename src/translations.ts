@@ -307,6 +307,11 @@ export const actions = {
     defaultMessage: 'Send ?',
     description: 'Label for report user confirmation',
   },
+  muteUserConfirmTitle: {
+    id: 'actions.muteUserConfirmTitle',
+    defaultMessage: 'Mute {name}',
+    description: 'Title for mute user confirmation dialog',
+  },
   muteUserConfirm: {
     id: 'actions.muteUserConfirm',
     defaultMessage: 'Add {name} to your mute list?',
@@ -315,7 +320,7 @@ export const actions = {
   muteThreadConfirm: {
     id: 'actions.muteUserConfirm',
     defaultMessage: 'Mute this thread?',
-    description: 'Label for mute user confirmation',
+    description: 'Label for mute thread confirmation',
   },
   unmute: {
     id: 'actions.unmute',
@@ -989,6 +994,8 @@ export const notificationTypeTranslations: Record<string, string> = {
   [NotificationType.YOUR_POST_WAS_HIGHLIGHTED]: 'highlighted your',
   [NotificationType.YOUR_POST_WAS_BOOKMARKED]: 'bookmarked your',
   [NotificationType.YOUR_POST_HAD_REACTION]: 'reacted to your',
+
+  [NotificationType.LIVE_EVENT_STARTED]: 'is live',
 }
 
 export const notificationsNew: Record<number, MessageDescriptor> = Object.values(NotificationType).reduce((acc, type) => ({

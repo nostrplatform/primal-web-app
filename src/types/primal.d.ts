@@ -6,6 +6,7 @@ import { Kind } from "../constants";
 import { CohortInfo } from "../contexts/AppContext";
 import { LegendCustomizationConfig } from "../lib/premium";
 import { LeaderboardInfo } from "../megaFeeds";
+import { StreamingData } from "../lib/streaming";
 
 export type TopZap = {
   id: string,
@@ -540,6 +541,15 @@ export type NostrLiveChat = {
   tags?: string[][],
 };
 
+export type NostrLiveEventStats = {
+  kind: Kind.LiveEventStats,
+  content?: string,
+  created_at?: number,
+  pubkey: string,
+  id: string,
+  tags?: string[][],
+};
+
 export type NostrEventContent =
   NostrNoteContent |
   NostrUserContent |
@@ -598,6 +608,7 @@ export type NostrEventContent =
   NostrLiveEvent |
   ArticleStatsEvent |
   NostrLiveChat |
+  NostrLiveEventStats |
   PrimalLeaderboard;
 
 export type NostrEvent = [
@@ -908,6 +919,7 @@ export type PrimalNote = {
   mentionedArticles?: Record<string, PrimalArticle>,
   mentionedZaps?: Record<string, PrimalZap>,
   mentionedHighlights?: Record<string, any>,
+  mentionedLiveEvents?: Record<string, StreamingData>,
   replyTo?: string,
   id: string,
   pubkey: string,
@@ -934,6 +946,7 @@ export type PrimalArticle = {
   mentionedUsers?: Record<string, PrimalUser>,
   mentionedZaps?: Record<string, PrimalZap>,
   mentionedHighlights?: Record<string, any>,
+  mentionedLiveEvents?: Record<string, StreamingData>,
   replyTo?: string,
   id: string,
   pubkey: string,
@@ -1098,6 +1111,9 @@ export type PrimalNotification = {
   who_bookmarked_it?: string,
   who_reacted?: string,
   satszapped?: number,
+  host?: string,
+  live_event_id?: string,
+  coordinate?: string,
 };
 
 export type SortedNotifications = Record<number, PrimalNotification[]>;
